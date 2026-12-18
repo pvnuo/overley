@@ -3,5 +3,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-de
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bot.py media.py image_post.py ./
+COPY bot.py media.py image_post.py browser_upload.py upload.html upload.js ./
 CMD ["python", "bot.py"]

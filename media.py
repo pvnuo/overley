@@ -11,6 +11,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageChops
 
 MAX_OUTPUT = 49_000_000
+# Leave room for rounding and MP4 overhead, including on clients using decimal MB.
+COMPRESSED_OUTPUT = 19_500_000
 FORMATS = "mov,matroska,webm,avi,flv,mpeg,mpegts,asf,ogg"
 
 
@@ -71,7 +73,7 @@ def make_rim(size, rim, inset, radius, target):
     Image.alpha_composite(layer, glints).save(target, format="PNG")
 
 
-def inspect_video(source: Path):
+def inspect_video(source: Path, *, rendered=False):
     local = ["-protocol_whitelist", "file", "-format_whitelist", FORMATS]
     info = json.loads(run(["ffprobe", "-v", "error", *local, "-show_streams",
                            "-show_format", "-of", "json", str(source)]))
@@ -84,7 +86,8 @@ def inspect_video(source: Path):
                      if "rotation" in s), 0)
     if abs(rotation) % 180 == 90:
         w, h = h, w
-    if min(w, h) < 8 or w*h > 4096*2160:
+    # A full-resolution clip may have a larger canvas once the glass rim is added.
+    if min(w, h) < 8 or (w*h > 4096*2160 and not rendered):
         raise MediaError("Please send a video up to 4K resolution.")
     if video.get("color_transfer") in {"smpte2084", "arib-std-b67"}:
         raise MediaError("Please send an SDR export so the original colours are preserved.")
@@ -205,7 +208,7 @@ def preview_mark(path, remove_bg):
               for i in range(0, len(raw), stride)]
     if not frames:
         raise MediaError("The logo has no readable preview frame.")
-    return max(frames, key=lambda im: sum(im.getchannel("A").resize((32, 32)).getdata()))
+    return max(frames, key=lambda im: sum(im.getchannel("A").resize((32, 32)).tobytes()))
 
 
 def placement_preview(mark, size, x, y):
@@ -226,13 +229,54 @@ def placement_preview(mark, size, x, y):
     return buf.getvalue()
 
 
-def render(source: Path, output: Path, background: Path | None = None, logo: Path | None = None, logo_details=None, position="top", size=95, x=50, y=None):
+def duration_seconds(info, video):
+    for raw in (video.get("duration"), info["format"].get("duration")):
+        try:
+            seconds = float(raw)
+        except (ValueError, TypeError):
+            continue
+        if math.isfinite(seconds) and seconds > 0:
+            return seconds
+    raise MediaError("Could not read the video duration. Try an MP4 export.")
+
+
+def encode_compressed(base, cpu, output, seconds, audio):
+    """Apply the size budget during the final render to avoid a second lossy encode."""
+    budget = int(COMPRESSED_OUTPUT * 8 * 0.93 / seconds)
+    audio_rate = min(128_000, max(48_000, budget // 6)) if audio else 0
+    sound = ["-c:a", "aac", "-b:a", str(audio_rate), "-ac", "2"] if audio else []
+    rate = min(budget - audio_rate, 120_000_000)
+    # VBV keeps complex scenes within budget. Never use -fs here, as it cuts the clip.
+    for _ in range(3):
+        if rate < 65_000:
+            break
+        run(base + cpu + ["-pix_fmt", "yuv420p", "-crf", "17", "-maxrate", str(rate),
+                          "-bufsize", str(min(2 * rate, 24_000_000))] + sound + [str(output)])
+        size = output.stat().st_size
+        if 0 < size <= COMPRESSED_OUTPUT:
+            check, stream, _, _ = inspect_video(output, rendered=True)
+            if duration_seconds(check, stream) < seconds - max(0.25, seconds * 0.001):
+                raise MediaError("The export ended early. Please try another MP4.")
+            if audio and not any(s["codec_type"] == "audio" for s in check["streams"]):
+                raise MediaError("Could not keep the audio. Please try an MP4 with AAC audio.")
+            return
+        rate = int(rate * 0.90 * COMPRESSED_OUTPUT / max(size, COMPRESSED_OUTPUT))
+    raise MediaError("Could not fit the full video under 20 MB. Please send a shorter clip.")
+
+
+def render(source: Path, output: Path, background: Path | None = None, logo: Path | None = None,
+           logo_details=None, position="top", size=95, x=50, y=None, *,
+           glass=None, background_is_image=False, compress=False):
     info, video, w, h = inspect_video(source)
     local = ["-protocol_whitelist", "file", "-format_whitelist", FORMATS]
     audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
     logo_only = logo is not None and background is None
+    if glass is None:
+        glass = not logo_only
+    canvas_w, canvas_h = w, h
+    next_input = 1
     mask_input = []
-    if logo_only:
+    if not glass:
         graph = f"[0:{video['index']}]null[v]"
     else:
         mask = output.with_suffix(".png")
@@ -249,11 +293,21 @@ def render(source: Path, output: Path, background: Path | None = None, logo: Pat
                  "[reflected][1:v]overlay=0:0:format=yuv444,"
                  "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p[v]")
         mask_input = ["-i", str(mask)]
+        next_input += 1
+        canvas_w, canvas_h = width + width % 2, height + height % 2
     extra_inputs = []
     if logo is not None:
         index, still, prep, _, _ = logo_details or prepare_logo(logo)
     if background is not None:
-        _, bg, bw, bh = inspect_video(background)
+        bg_input = next_input
+        next_input += 1
+        if background_is_image:
+            # The bot has already decoded, oriented and normalized the still to RGB PNG.
+            with Image.open(background) as image:
+                bw, bh = image.size
+            bg = {"index": 0}
+        else:
+            _, bg, bw, bh = inspect_video(background)
         # Phone templates use square display pixels. Normalize anamorphic backgrounds.
         sar = bg.get("sample_aspect_ratio", "1:1")
         if sar and ":" in sar:
@@ -276,34 +330,38 @@ def render(source: Path, output: Path, background: Path | None = None, logo: Pat
         top = 2 * round(bh * 0.23 / 2)
         box_w = max(2, 2 * int(bw * 0.90 / 2))
         box_h = max(2, 2 * int((bh * 0.72) / 2))
-        main_seconds = float(video.get("duration") or info["format"]["duration"])
-        if not math.isfinite(main_seconds) or main_seconds <= 0:
-            raise MediaError("The main video's duration could not be read.")
-        extra_inputs = ["-stream_loop", "-1", "-t", str(main_seconds + 1), *local, "-threads", "2", "-i", str(background)]
+        if background_is_image:
+            extra_inputs = ["-protocol_whitelist", "file", "-format_whitelist", "png_pipe",
+                            "-threads", "1", "-i", str(background)]
+        else:
+            main_seconds = duration_seconds(info, video)
+            extra_inputs = ["-stream_loop", "-1", "-t", str(main_seconds + 1), *local,
+                            "-threads", "2", "-i", str(background)]
         graph += (f";[v]scale={box_w}:{box_h}:force_original_aspect_ratio=decrease:"
                   "force_divisible_by=2,setsar=1")
         rate = video.get("avg_frame_rate")
-        if (rate and rate != "0/0" and rate == video.get("r_frame_rate")
+        if (not background_is_image and rate and rate != "0/0" and rate == video.get("r_frame_rate")
                 and float(video.get("start_time") or 0) == 0):
-            graph += (f"[front];[2:{bg['index']}]setpts=PTS-STARTPTS,fps={rate},"
+            graph += (f"[front];[{bg_input}:{bg['index']}]setpts=PTS-STARTPTS,fps={rate},"
                       f"{scene_fit}[scene];")
         else:
-            # Use the foreground clock to retain variable frame timestamps.
+            # Keep the foreground timestamps. A still is decoded only once, then held.
+            end = "eof_action=repeat:repeatlast=1" if background_is_image else "shortest=1"
             graph += (f",split[clock][front];[clock]pad={bw}:{bh}:0:0[canvas];"
-                      f"[2:{bg['index']}]{scene_fit},setpts=PTS-STARTPTS[bg];"
-                      "[canvas][bg]overlay=0:0:shortest=1[scene];")
+                      f"[{bg_input}:{bg['index']}]{scene_fit},setpts=PTS-STARTPTS[bg];"
+                      f"[canvas][bg]overlay=0:0:{end}[scene];")
         graph += f"[scene][front]overlay=(W-w)/2:{top}:shortest=1[composite]"
+        canvas_w, canvas_h = bw, bh
     video_label = "[composite]" if background is not None else "[v]"
     if logo is not None:
-        input_number = 3 if background is not None else 1
+        input_number = next_input
         if not still:
-            seconds = float(video.get("duration") or info["format"]["duration"])
+            seconds = duration_seconds(info, video)
             extra_inputs += ["-stream_loop", "-1", "-t", str(seconds + 1)]
         extra_inputs += ["-protocol_whitelist", "file", "-format_whitelist", LOGO_FORMATS,
                          "-threads", "2", "-i", str(logo)]
         eof = "" if still else ":shortest=1"
-        overlay_format = ":format=yuv444" if logo_only and (w % 2 or h % 2) else ""
-        canvas_w, canvas_h = (w, h) if logo_only else (bw, bh)
+        overlay_format = ":format=yuv444" if (canvas_w % 2 or canvas_h % 2) else ""
         if y is None:
             y = 88 if position == "bottom" else 12
         fit, x_position, y_position = logo_layout(canvas_w, canvas_h, size, x, y)
@@ -311,6 +369,9 @@ def render(source: Path, output: Path, background: Path | None = None, logo: Pat
                   f"setpts=PTS-STARTPTS[mark];{video_label}[mark]overlay="
                   f"'{x_position}':'{y_position}'{eof}{overlay_format}[branded]")
         video_label = "[branded]"
+    if compress and (canvas_w % 2 or canvas_h % 2):
+        graph += f";{video_label}pad=ceil(iw/2)*2:ceil(ih/2)*2[even]"
+        video_label = "[even]"
     base = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-filter_complex_threads", "3",
             *local, "-threads", "2", "-i", str(source), *mask_input,
             *extra_inputs, "-filter_complex", graph, "-map", video_label]
@@ -322,6 +383,9 @@ def render(source: Path, output: Path, background: Path | None = None, logo: Pat
         "-c:a", "aac", "-b:a", "160k"]
     cpu = ["-c:v", "libx264", "-preset", "veryfast", "-threads",
            str(min(8, os.cpu_count() or 2))]
+    if compress:
+        encode_compressed(base, cpu, output, duration_seconds(info, video), audio)
+        return
     limit = ["-fs", str(MAX_OUTPUT + 1_000_000), str(output)]
     encoder = cpu
     if supports_nvenc():

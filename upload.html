@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Overley · Upload video</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+:root{color-scheme:dark;--ink:#f5f6f7;--muted:#a2a9b4;--accent:#b6f782;--dark:#101410}
+body{margin:0;background:#0d0f12;color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:30px 18px}
+main{width:min(460px,100%);min-width:0}
+header,.row,.brand,.privacy,.foot{display:flex;align-items:center}header,.row{justify-content:space-between}
+header{margin:0 2px 32px}.brand{gap:10px;font-size:21px;font-weight:720;letter-spacing:-.9px}
+.privacy{font-size:13px;color:var(--muted);gap:6px}
+h1{font-size:clamp(28px,7vw,35px);font-weight:660;line-height:1.15;margin:8px 0 10px;letter-spacing:-1.3px}
+p{margin:0;color:var(--muted);line-height:1.55}
+.card{background:#171a1f;border:1px solid #2c3036;border-radius:24px;padding:clamp(21px,5vw,32px);box-shadow:0 16px 50px #0002}
+#kind{font-weight:660;color:var(--accent);font-size:11px;letter-spacing:1.5px;text-transform:uppercase}
+#pick{display:flex;position:relative;cursor:pointer;align-items:center;flex-direction:column;justify-content:center;gap:3px;margin:24px 0 16px;min-height:188px;background:#1c2025;border:1.5px dashed #51565f;border-radius:16px;padding:20px;text-align:center;transition:background .2s}
+#pick:hover,#pick.drag,#pick:focus-within{background:#212822;border-color:var(--accent)}
+#pick.locked{cursor:default;pointer-events:none}
+#file{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+#icon{margin:0 auto 9px;width:70px;height:58px}
+#name{max-width:100%;font-size:16px;overflow-wrap:anywhere}
+#size,.row,.foot{color:var(--muted);font-size:13px}
+button{font:inherit;font-weight:650;color:var(--dark);background:var(--accent);width:100%;border-radius:13px;border:0;min-height:51px;cursor:pointer;display:flex;align-items:center;gap:8px;justify-content:center}
+button:hover{filter:brightness(1.05)}button:disabled{background:#2b3035;color:#9399a3;cursor:default}
+button:focus-visible{outline:2px solid var(--ink);outline-offset:4px}
+.foot{justify-content:center;gap:7px;margin:19px 0 0;text-align:center}
+#status{margin:16px 0;font-size:14px;color:#ffbba7}
+#progress{margin:18px 0}
+.track{width:100%;height:5px;background:#32383e;border-radius:8px;overflow:hidden;margin-top:10px}
+#bar{width:0%;height:100%;background:var(--accent);transition:width .15s}
+#check{color:var(--accent);margin:16px 0 0}
+@media(max-width:420px){header{margin-bottom:22px}#pick{min-height:165px;margin-top:19px}.card{border-radius:20px}}
+</style>
+<script defer src="/upload.js"></script>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand"><svg aria-hidden="true" width="31" height="31" viewBox="0 0 32 32" fill="none"><rect x="2" y="8" width="21" height="21" rx="6" stroke="#b6f782" stroke-width="2.6"/><rect x="9" y="2" width="21" height="21" rx="6" fill="#b6f782"/><path d="M17 8l7 4.5-7 4.5z" fill="#101410"/></svg>Overley</div>
+  <span class="privacy"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 018 0v3M12 14v3"/></svg>Private upload</span>
+</header>
+<section class="card" aria-labelledby="title">
+  <span id="kind">Telegram</span>
+  <svg hidden id="check" aria-hidden="true" width="50" height="50" viewBox="0 0 50 50" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><circle cx="25" cy="25" r="22"/><path d="M15 25l7 7 13-14"/></svg>
+  <h1 id="title">Upload video</h1>
+  <p id="intro" aria-live="polite">Checking your private link…</p>
+  <div id="form" hidden>
+    <label id="pick" for="file">
+      <svg id="icon" aria-hidden="true" viewBox="0 0 80 64" fill="none"><rect x="9" y="13" width="51" height="36" rx="8" transform="rotate(-12 9 13)" fill="#30373c" stroke="#535e64" stroke-width="1.5"/><rect x="15" y="15" width="52" height="37" rx="8" fill="#252a2f" stroke="#bbc4cc" stroke-width="1.7"/><path d="M36 26l12 7.5L36 41z" fill="#d8e0ea"/><circle cx="64" cy="49" r="12" fill="#b6f782" stroke="#1c2025" stroke-width="2"/><path d="M64 44v10m-5-5h10" stroke="#141816" stroke-width="2" stroke-linecap="round"/></svg>
+      <strong id="name">Choose a video</strong>
+      <span id="size">Browse or drop a file here</span>
+      <input type="file" id="file" aria-label="Choose video" accept="video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v">
+    </label>
+    <div id="progress" hidden>
+      <div class="row"><span id="sent"></span><strong id="percent"></strong></div>
+      <div class="track" role="progressbar" aria-label="Upload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="bar"></div></div>
+    </div>
+    <p id="status" role="alert" hidden></p>
+    <button type="button" id="go" disabled><span id="action">Upload video</span><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-width="2"><path d="M12 16V4m-5 5 5-5 5 5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></button>
+  </div>
+  <noscript>Enable JavaScript and reopen your private link from Telegram.</noscript>
+</section>
+<p class="foot" id="foot">One video per link</p>
+</main>
+</body>
+</html>
